@@ -354,6 +354,18 @@ final class EdgePanelController {
         }
     }
 
+    /** Nama field id task beda antar versi Android, jadi dibaca lewat refleksi. */
+    private static int taskIdOf(ActivityManager.RecentTaskInfo ti) {
+        String[] names = { "taskId", "persistentId", "id" };
+        for (String n : names) {
+            try {
+                int v = ti.getClass().getField(n).getInt(ti);
+                if (v >= 0) return v;
+            } catch (Throwable ignored) { }
+        }
+        return -1;
+    }
+
     /** Daftar sama dengan recent apps: terbaru dulu, satu per app, tanpa launcher. */
     private List<ArcPanelView.Item> loadRecentItems() {
         List<ArcPanelView.Item> items = new ArrayList<ArcPanelView.Item>();
@@ -375,7 +387,7 @@ final class EdgePanelController {
             if (isHome || !seen.add(pkg)) continue;
             Intent in = bi != null ? new Intent(bi) : new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(cn);
             in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            ArcPanelView.Item it = makeItem(cn, in, ti.taskId);
+            ArcPanelView.Item it = makeItem(cn, in, taskIdOf(ti));
             if (it != null) items.add(it);
             if (items.size() >= MAX_APPS) break;
         }
