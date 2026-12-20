@@ -18,6 +18,7 @@ final class ArcPanelView extends View {
         CharSequence label;
         Drawable icon;
         Intent intent;
+        int taskId = -1;
     }
 
     interface Listener {

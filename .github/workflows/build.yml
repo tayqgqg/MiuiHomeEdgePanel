@@ -52,7 +52,17 @@ jobs:
           "$BT/apksigner" verify MiuiHome-edgepanel.apk
           ls -la MiuiHome-edgepanel.apk
 
+      - name: Tampilkan changelog
+        run: |
+          {
+            echo "## Changelog"
+            echo
+            cat CHANGELOG.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: MiuiHome-edgepanel
-          path: MiuiHome-edgepanel.apk
+          path: |
+            MiuiHome-edgepanel.apk
+            CHANGELOG.md

@@ -1,5 +1,7 @@
 package com.edgepanel.inject;
 
+import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.content.ComponentCallbacks;
 import android.content.ComponentName;
 import android.content.Context;
@@ -206,11 +208,7 @@ final class EdgePanelController {
             ArcPanelView v = new ArcPanelView(app, items, dp(iconDp()), r, new ArcPanelView.Listener() {
                 @Override public void onItem(ArcPanelView.Item it) {
                     closePanel();
-                    try {
-                        app.startActivity(it.intent);
-                    } catch (Throwable t) {
-                        Toast.makeText(app, "Gagal membuka app", Toast.LENGTH_SHORT).show();
-                    }
+                    launch(it);
                 }
                 @Override public void onSettings() { openSettings(); }
                 @Override public void onOutside() {
@@ -300,25 +298,113 @@ final class EdgePanelController {
         return out;
     }
 
-    private List<ArcPanelView.Item> loadItems() {
+    private boolean useRecents() { return sp.getBoolean("recents", true); }
+    private boolean hideCurrent() { return sp.getBoolean("hide_current", true); }
+
+    private ArcPanelView.Item makeItem(ComponentName cn, Intent intent, int taskId) {
+        try {
+            ArcPanelView.Item it = new ArcPanelView.Item();
+            it.key = cn.flattenToString();
+            try {
+                ActivityInfo ai = pm.getActivityInfo(cn, 0);
+                it.label = ai.loadLabel(pm);
+                it.icon = ai.loadIcon(pm);
+            } catch (PackageManager.NameNotFoundException e) {
+                it.label = cn.getPackageName();
+                it.icon = pm.getApplicationIcon(cn.getPackageName());
+            }
+            it.intent = intent;
+            it.taskId = taskId;
+            return it;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<ActivityManager.RecentTaskInfo> recentTasks() {
+        try {
+            Class<?> c = Class.forName("com.android.systemui.shared.recents.system.ActivityManagerWrapper");
+            Object inst = c.getMethod("getInstance").invoke(null);
+            Object r = c.getMethod("getRecentTasks").invoke(inst);
+            if (r != null) return (List<ActivityManager.RecentTaskInfo>) r;
+        } catch (Throwable t) {
+            Log.w(TAG, "getRecentTasks wrapper gagal, pakai ActivityManager", t);
+        }
+        try {
+            ActivityManager am = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
+            return am.getRecentTasks(20, 0);
+        } catch (Throwable t) {
+            Log.e(TAG, "getRecentTasks", t);
+            return new ArrayList<ActivityManager.RecentTaskInfo>();
+        }
+    }
+
+    /** Daftar sama dengan recent apps: terbaru dulu, satu per app, tanpa launcher. */
+    private List<ArcPanelView.Item> loadRecentItems() {
+        List<ArcPanelView.Item> items = new ArrayList<ArcPanelView.Item>();
+        List<ActivityManager.RecentTaskInfo> tasks = recentTasks();
+        Set<String> seen = new LinkedHashSet<String>();
+        boolean first = true;
+        for (ActivityManager.RecentTaskInfo ti : tasks) {
+            Intent bi = ti.baseIntent;
+            ComponentName cn = ti.origActivity != null ? ti.origActivity
+                    : (bi != null ? bi.getComponent() : null);
+            if (cn == null) continue;
+            String pkg = cn.getPackageName();
+            boolean isHome = pkg.equals(app.getPackageName());
+            if (first) {
+                first = false;
+                // task teratas = app yang sedang dibuka (kecuali sedang di home)
+                if (!isHome && hideCurrent()) { seen.add(pkg); continue; }
+            }
+            if (isHome || !seen.add(pkg)) continue;
+            Intent in = bi != null ? new Intent(bi) : new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(cn);
+            in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            ArcPanelView.Item it = makeItem(cn, in, ti.taskId);
+            if (it != null) items.add(it);
+            if (items.size() >= MAX_APPS) break;
+        }
+        return items;
+    }
+
+    private List<ArcPanelView.Item> loadPickedItems() {
         List<ArcPanelView.Item> items = new ArrayList<ArcPanelView.Item>();
         for (String k : currentKeys()) {
             ComponentName cn = ComponentName.unflattenFromString(k);
             if (cn == null) continue;
-            try {
-                ActivityInfo ai = pm.getActivityInfo(cn, 0);
-                ArcPanelView.Item it = new ArcPanelView.Item();
-                it.key = k;
-                it.label = ai.loadLabel(pm);
-                it.icon = ai.loadIcon(pm);
-                it.intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                        .setComponent(cn)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                items.add(it);
-                if (items.size() >= MAX_APPS) break;
-            } catch (PackageManager.NameNotFoundException ignored) { }
+            Intent in = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(cn)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            ArcPanelView.Item it = makeItem(cn, in, -1);
+            if (it != null) items.add(it);
+            if (items.size() >= MAX_APPS) break;
         }
         return items;
+    }
+
+    private List<ArcPanelView.Item> loadItems() {
+        return useRecents() ? loadRecentItems() : loadPickedItems();
+    }
+
+    /** Buka app seperti dari recent apps: lanjutkan task yang masih hidup, kalau tidak mulai dari intent. */
+    private void launch(ArcPanelView.Item it) {
+        if (it.taskId >= 0) {
+            try {
+                Class<?> c = Class.forName("com.android.systemui.shared.recents.system.ActivityManagerWrapper");
+                Object inst = c.getMethod("getInstance").invoke(null);
+                Object ok = c.getMethod("startActivityFromRecents", int.class, ActivityOptions.class)
+                        .invoke(inst, it.taskId, ActivityOptions.makeBasic());
+                if (ok instanceof Boolean && (Boolean) ok) return;
+            } catch (Throwable t) {
+                Log.w(TAG, "startActivityFromRecents gagal, pakai intent", t);
+            }
+        }
+        try {
+            app.startActivity(it.intent);
+        } catch (Throwable t) {
+            Toast.makeText(app, "Gagal membuka app", Toast.LENGTH_SHORT).show();
+        }
     }
 
     // ---------- setelan ----------
@@ -364,9 +450,34 @@ final class EdgePanelController {
             LinearLayout root = new LinearLayout(ui());
             root.setOrientation(LinearLayout.VERTICAL);
             root.setPadding(dp(16), dp(14), dp(16), dp(14));
-            root.setBackground(card());
             TextView title = label("Panel Tepi", 17, 0xFFFFFFFF);
             root.addView(title);
+
+            Switch rs = new Switch(ui());
+            rs.setText("Isi panel = recent apps");
+            rs.setTextColor(0xFFFFFFFF);
+            rs.setChecked(useRecents());
+            rs.setPadding(0, dp(8), 0, dp(4));
+            rs.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(CompoundButton b, boolean on) {
+                    sp.edit().putBoolean("recents", on).apply();
+                    reopenPanel();
+                }
+            });
+            root.addView(rs);
+
+            Switch hc = new Switch(ui());
+            hc.setText("Sembunyikan app yang sedang dibuka");
+            hc.setTextColor(0xFFFFFFFF);
+            hc.setChecked(hideCurrent());
+            hc.setPadding(0, dp(4), 0, dp(4));
+            hc.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(CompoundButton b, boolean on) {
+                    sp.edit().putBoolean("hide_current", on).apply();
+                    reopenPanel();
+                }
+            });
+            root.addView(hc);
 
             addSeek(root, "Jarak panel tepi", 0, 100, gapDp(), new IntCb() {
                 @Override public void on(int v, boolean done) {
@@ -407,7 +518,7 @@ final class EdgePanelController {
             root.addView(sw);
 
             Button pick = new Button(ui());
-            pick.setText("Pilih aplikasi");
+            pick.setText("Pilih aplikasi (mode manual)");
             pick.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { openPicker(); }
             });
@@ -420,13 +531,17 @@ final class EdgePanelController {
             });
             root.addView(done, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-            WindowManager.LayoutParams lp = baseLp(dp(300), WRAP,
+            ScrollView sv = new ScrollView(ui());
+            sv.setBackground(card());
+            sv.addView(root, new ViewGroup.LayoutParams(MATCH, WRAP));
+            int shh = app.getResources().getDisplayMetrics().heightPixels;
+            WindowManager.LayoutParams lp = baseLp(dp(300), (int) (shh * 0.8f),
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
             lp.gravity = sideGravity(!right()) | Gravity.CENTER_VERTICAL;
             lp.x = dp(12);
-            wm.addView(root, lp);
-            settings = root;
+            wm.addView(sv, lp);
+            settings = sv;
             settingsLp = lp;
         } catch (Throwable t) {
             Log.e(TAG, "openSettings", t);
