@@ -11,3 +11,5 @@ Pakai: dari tepi layar, geser seperti gesture back lalu TAHAN jari (sekitar 0,35
 Hook gesture: `scripts/patch.py` juga menyisipkan panggilan ke `GesturesBackController.onPointerEvent` (baca sentuhan tepi) dan `GestureStubView$3.onSwipeStop`/`onSwipeStopDirect` (batalkan back kalau panel baru dibuka).
 
 Isi panel = daftar recent apps (bisa diganti ke pilihan manual di setelan). Ketuk ikon melanjutkan task seperti di layar recent apps. Riwayat perubahan: lihat CHANGELOG.md.
+
+Nyala/mati: toggle "Edge Panel" di setelan Home screen MiuiHome (paling atas).

@@ -99,6 +99,7 @@ final class EdgePanelController {
     private int vPct() { return sp.getInt("v", 50); }
     private int iconDp() { return sp.getInt("icon", 44); }
     private boolean right() { return curRight; }
+    private boolean enabled() { return sp.getBoolean("enabled", true); }
     private int holdMs() { return sp.getInt("hold", 350); }
     private int sideGravity(boolean r) { return r ? Gravity.RIGHT : Gravity.LEFT; }
 
@@ -136,6 +137,10 @@ final class EdgePanelController {
     /** Dipanggil dari GesturesBackController.onPointerEvent untuk setiap sentuhan di tepi layar. */
     void onBackEvent(MotionEvent e) {
         try {
+            if (!enabled()) {
+                gConsume = false;
+                return;
+            }
             float rx = e.getRawX();
             float ry = e.getRawY();
             switch (e.getActionMasked()) {
@@ -173,6 +178,15 @@ final class EdgePanelController {
         } catch (Throwable t) {
             Log.e(TAG, "onBackEvent", t);
         }
+    }
+
+    /** Dipanggil dari toggle di setelan Home screen. */
+    void onEnabledChanged(boolean on) {
+        if (on) return;
+        h.removeCallbacks(holdRun);
+        gTriggered = false;
+        gConsume = false;
+        closePanelNow();
     }
 
     /** True kalau tahan tadi sudah membuka panel, jadi aksi back harus dibatalkan. */

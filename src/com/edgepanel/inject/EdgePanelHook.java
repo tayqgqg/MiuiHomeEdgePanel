@@ -55,4 +55,13 @@ public final class EdgePanelHook {
             return false;
         }
     }
+
+    /** Dipanggil dari MiuiHomeSettings.onCreatePreferences (hasil patch smali). */
+    public static void addSettings(Object fragment) {
+        try {
+            EdgePanelSettings.add(fragment);
+        } catch (Throwable t) {
+            Log.e(TAG, "addSettings gagal", t);
+        }
+    }
 }

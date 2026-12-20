@@ -3,6 +3,18 @@
 Semua perubahan penting pada MiuiHome Edge Panel dicatat di sini.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/); versi memakai penomoran semantik.
 
+## [1.3.0] - 2026-12-20
+
+### Ditambahkan
+- Toggle "Edge Panel" di layar setelan Home screen MiuiHome, di bagian paling atas. Mematikannya membuat tahan gesture back kembali normal dan menutup panel yang sedang terbuka. Mengaktifkannya berlaku langsung tanpa restart launcher. Status disimpan di `edge_panel_prefs` (kunci `enabled`, bawaan aktif).
+- Kelas baru `EdgePanelSettings` yang menyisipkan toggle lewat refleksi (`com.miui.home.settings.preference.CheckBoxPreference`), memakai layout dan ikon preferensi di sekitarnya agar tampilannya serasi. Kalau penyisipan gagal, hanya muncul log `EdgePanel` dan launcher tetap normal.
+- Hook smali baru di `scripts/patch.py`: `MiuiHomeSettings.onCreatePreferences` memanggil `EdgePanelHook.addSettings` sesudah `setPreferencesFromResource`.
+- `EdgePanelController.onEnabledChanged()` dan pemeriksaan `enabled()` di `onBackEvent`.
+
+### Catatan
+- Resource APK tidak diubah, jadi proses build tetap memakai `apktool d -r` seperti sebelumnya.
+- Toggle belum diuji di perangkat. Kalau tidak muncul, cek `logcat -s EdgePanel`.
+
 ## [1.2.0] - 2026-12-20
 
 ### Ditambahkan

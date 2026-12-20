@@ -71,3 +71,19 @@ DIRECT = ("    # EDGEPANEL_DIRECT\n"
           "    return-void\n"
           "    :ep_go\n")
 patch_method(stub3, r"\.method public onSwipeStopDirect\(\)V", DIRECT, "EDGEPANEL_DIRECT")
+
+# ---------- toggle Edge Panel di setelan Home screen ----------
+settings = find(work, "com/miui/home/settings/MiuiHomeSettings.smali")
+t = open(settings, encoding="utf-8").read()
+if "EDGEPANEL_SETTINGS" in t:
+    print("sudah dipatch:", settings)
+else:
+    pat = r"([ \t]*invoke-virtual \{p0, p1, p2\}, Lcom/miui/home/settings/MiuiHomeSettings;->setPreferencesFromResource\(ILjava/lang/String;\)V\n)"
+    m = re.search(pat, t)
+    if not m:
+        sys.exit("ERROR: setPreferencesFromResource tidak ketemu di MiuiHomeSettings")
+    ins = ("\n    # EDGEPANEL_SETTINGS\n"
+           "    invoke-static {p0}, Lcom/edgepanel/inject/EdgePanelHook;->addSettings(Ljava/lang/Object;)V\n")
+    t = t[:m.end()] + ins + t[m.end():]
+    open(settings, "w", encoding="utf-8").write(t)
+    print("dipatch:", settings)
