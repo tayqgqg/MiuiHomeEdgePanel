@@ -1,0 +1,524 @@
+package com.edgepanel.inject;
+
+import android.content.ComponentCallbacks;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.util.Log;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Mengatur handle tepi, panel melengkung, jendela setelan, dan pemilih app. */
+final class EdgePanelController {
+    private static final String TAG = "EdgePanel";
+    private static final int MAX_APPS = 8;
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+
+    private static EdgePanelController inst;
+
+    static synchronized EdgePanelController get(Context c) {
+        if (inst == null) inst = new EdgePanelController(c);
+        return inst;
+    }
+
+    private final Context app;
+    private final WindowManager wm;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private final SharedPreferences sp;
+    private final PackageManager pm;
+    private final float density;
+
+    private boolean started;
+    private View handle;
+    private ArcPanelView panel;
+    private WindowManager.LayoutParams panelLp;
+    private View settings;
+    private WindowManager.LayoutParams settingsLp;
+    private View picker;
+
+    private EdgePanelController(Context c) {
+        app = c;
+        wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
+        sp = c.getSharedPreferences("edge_panel_prefs", Context.MODE_PRIVATE);
+        pm = c.getPackageManager();
+        density = c.getResources().getDisplayMetrics().density;
+    }
+
+    // ---------- util ----------
+    private int dp(float v) { return Math.round(v * density); }
+    private Context ui() { return new ContextThemeWrapper(app, android.R.style.Theme_DeviceDefault); }
+    private int gapDp() { return sp.getInt("gap", 8); }
+    private int vPct() { return sp.getInt("v", 50); }
+    private int iconDp() { return sp.getInt("icon", 44); }
+    private boolean right() { return sp.getBoolean("right", true); }
+    private int sideGravity(boolean r) { return r ? Gravity.RIGHT : Gravity.LEFT; }
+
+    private int vOffsetPx() {
+        int sh = app.getResources().getDisplayMetrics().heightPixels;
+        return (int) ((vPct() - 50) / 100f * sh);
+    }
+
+    private void removeQuiet(View v) {
+        if (v == null) return;
+        try { wm.removeViewImmediate(v); } catch (Throwable ignored) { }
+    }
+
+    private WindowManager.LayoutParams baseLp(int w, int hgt, int flags) {
+        return new WindowManager.LayoutParams(w, hgt,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT);
+    }
+
+    // ---------- start ----------
+    void start() {
+        if (started) return;
+        if (!Settings.canDrawOverlays(app)) {
+            Log.w(TAG, "izin overlay belum aktif, coba lagi 15 dtk");
+            h.postDelayed(new Runnable() { @Override public void run() { try { start(); } catch (Throwable t) { Log.e(TAG, "start", t); } } }, 15000);
+            return;
+        }
+        started = true;
+        showHandle();
+        app.registerComponentCallbacks(new ComponentCallbacks() {
+            @Override public void onConfigurationChanged(Configuration c) {
+                h.post(new Runnable() { @Override public void run() { refreshAll(); } });
+            }
+            @Override public void onLowMemory() { }
+        });
+    }
+
+    private void refreshAll() {
+        try {
+            closePanelNow();
+            showHandle();
+        } catch (Throwable t) { Log.e(TAG, "refresh", t); }
+    }
+
+    // ---------- handle ----------
+    private void showHandle() {
+        removeQuiet(handle);
+        final boolean r = right();
+        final int w = dp(18);
+        final int hh = dp(150);
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0x99FFFFFF);
+        View v = new View(app) {
+            @Override protected void onDraw(Canvas c) {
+                float bw = dp(4);
+                float top = getHeight() / 2f - dp(28);
+                RectF rf = r
+                        ? new RectF(getWidth() - bw - dp(1), top, getWidth() - dp(1), top + dp(56))
+                        : new RectF(dp(1), top, dp(1) + bw, top + dp(56));
+                c.drawRoundRect(rf, bw / 2f, bw / 2f, p);
+            }
+        };
+        final float[] down = new float[2];
+        final boolean[] fired = new boolean[1];
+        v.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View view, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        down[0] = e.getRawX();
+                        down[1] = e.getRawY();
+                        fired[0] = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float inward = r ? down[0] - e.getRawX() : e.getRawX() - down[0];
+                        if (!fired[0] && inward > dp(16)) {
+                            fired[0] = true;
+                            openPanel();
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        if (!fired[0] && Math.abs(e.getRawX() - down[0]) < dp(8)
+                                && Math.abs(e.getRawY() - down[1]) < dp(8)) {
+                            openPanel();
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+        WindowManager.LayoutParams lp = baseLp(w, hh,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        lp.gravity = sideGravity(r) | Gravity.CENTER_VERTICAL;
+        lp.y = vOffsetPx();
+        wm.addView(v, lp);
+        handle = v;
+        final View hv = v;
+        v.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    hv.setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, w, hh)));
+                } catch (Throwable ignored) { }
+            }
+        });
+    }
+
+    // ---------- panel ----------
+    private void openPanel() {
+        if (panel != null) return;
+        try {
+            List<ArcPanelView.Item> items = loadItems();
+            final boolean r = right();
+            ArcPanelView v = new ArcPanelView(app, items, dp(iconDp()), r, new ArcPanelView.Listener() {
+                @Override public void onItem(ArcPanelView.Item it) {
+                    closePanel();
+                    try {
+                        app.startActivity(it.intent);
+                    } catch (Throwable t) {
+                        Toast.makeText(app, "Gagal membuka app", Toast.LENGTH_SHORT).show();
+                    }
+                }
+                @Override public void onSettings() { openSettings(); }
+                @Override public void onOutside() {
+                    if (settings == null && picker == null) closePanel();
+                }
+            });
+            WindowManager.LayoutParams lp = baseLp(v.contentW(), v.contentH(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
+            lp.gravity = sideGravity(r) | Gravity.CENTER_VERTICAL;
+            lp.x = dp(gapDp());
+            lp.y = vOffsetPx();
+            v.setAlpha(0f);
+            v.setTranslationX((r ? 1 : -1) * dp(40));
+            wm.addView(v, lp);
+            v.animate().alpha(1f).translationX(0f).setDuration(180).start();
+            panel = v;
+            panelLp = lp;
+        } catch (Throwable t) {
+            Log.e(TAG, "openPanel", t);
+        }
+    }
+
+    private void closePanel() {
+        final ArcPanelView v = panel;
+        if (v == null) return;
+        panel = null;
+        panelLp = null;
+        closeSettings();
+        closePicker();
+        final int dir = right() ? 1 : -1;
+        v.animate().alpha(0f).translationX(dir * dp(40)).setDuration(140)
+                .withEndAction(new Runnable() { @Override public void run() { removeQuiet(v); } }).start();
+    }
+
+    private void closePanelNow() {
+        removeQuiet(panel);
+        panel = null;
+        panelLp = null;
+        closeSettings();
+        closePicker();
+    }
+
+    private void relayoutPanel() {
+        if (panel == null || panelLp == null) return;
+        panelLp.x = dp(gapDp());
+        panelLp.y = vOffsetPx();
+        try { wm.updateViewLayout(panel, panelLp); } catch (Throwable ignored) { }
+    }
+
+    private void reopenPanel() {
+        removeQuiet(panel);
+        panel = null;
+        panelLp = null;
+        openPanel();
+    }
+
+    // ---------- daftar app ----------
+    private List<String> defaultKeys() {
+        List<String> out = new ArrayList<String>();
+        List<Intent> cands = new ArrayList<Intent>();
+        cands.add(new Intent(Intent.ACTION_DIAL));
+        cands.add(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA));
+        cands.add(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")));
+        cands.add(new Intent(Intent.ACTION_VIEW, Uri.parse("http://example.com")));
+        cands.add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY));
+        cands.add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC));
+        for (Intent i : cands) {
+            Intent q = i.getSelector() != null ? i.getSelector() : i;
+            List<ResolveInfo> l = pm.queryIntentActivities(q, 0);
+            for (ResolveInfo ri : l) {
+                if (ri.activityInfo == null || "android".equals(ri.activityInfo.packageName)) continue;
+                String k = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name).flattenToString();
+                if (!out.contains(k)) out.add(k);
+                break;
+            }
+        }
+        return out;
+    }
+
+    private List<String> currentKeys() {
+        String saved = sp.getString("apps", null);
+        if (saved == null) return defaultKeys();
+        List<String> out = new ArrayList<String>();
+        for (String s : saved.split(",")) if (s.length() > 0) out.add(s);
+        return out;
+    }
+
+    private List<ArcPanelView.Item> loadItems() {
+        List<ArcPanelView.Item> items = new ArrayList<ArcPanelView.Item>();
+        for (String k : currentKeys()) {
+            ComponentName cn = ComponentName.unflattenFromString(k);
+            if (cn == null) continue;
+            try {
+                ActivityInfo ai = pm.getActivityInfo(cn, 0);
+                ArcPanelView.Item it = new ArcPanelView.Item();
+                it.key = k;
+                it.label = ai.loadLabel(pm);
+                it.icon = ai.loadIcon(pm);
+                it.intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setComponent(cn)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                items.add(it);
+                if (items.size() >= MAX_APPS) break;
+            } catch (PackageManager.NameNotFoundException ignored) { }
+        }
+        return items;
+    }
+
+    // ---------- setelan ----------
+    private interface IntCb { void on(int value, boolean done); }
+
+    private TextView label(String t, float sp, int color) {
+        TextView tv = new TextView(ui());
+        tv.setText(t);
+        tv.setTextSize(sp);
+        tv.setTextColor(color);
+        return tv;
+    }
+
+    private void addSeek(LinearLayout root, final String name, final int min, int max, int cur, final IntCb cb) {
+        final TextView tv = label(name + ": " + cur, 13, 0xFFFFFFFF);
+        tv.setPadding(0, dp(8), 0, 0);
+        root.addView(tv);
+        SeekBar sb = new SeekBar(ui());
+        sb.setMax(max - min);
+        sb.setProgress(cur - min);
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                if (!user) return;
+                tv.setText(name + ": " + (p + min));
+                cb.on(p + min, false);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { cb.on(s.getProgress() + min, true); }
+        });
+        root.addView(sb, new LinearLayout.LayoutParams(MATCH, WRAP));
+    }
+
+    private GradientDrawable card() {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0xF2202028);
+        g.setCornerRadius(dp(20));
+        return g;
+    }
+
+    private void openSettings() {
+        if (settings != null) return;
+        try {
+            LinearLayout root = new LinearLayout(ui());
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(16), dp(14), dp(16), dp(14));
+            root.setBackground(card());
+            TextView title = label("Panel Tepi", 17, 0xFFFFFFFF);
+            root.addView(title);
+
+            addSeek(root, "Jarak panel tepi", 0, 100, gapDp(), new IntCb() {
+                @Override public void on(int v, boolean done) {
+                    sp.edit().putInt("gap", v).apply();
+                    relayoutPanel();
+                }
+            });
+            addSeek(root, "Posisi vertikal", 0, 100, vPct(), new IntCb() {
+                @Override public void on(int v, boolean done) {
+                    sp.edit().putInt("v", v).apply();
+                    relayoutPanel();
+                    if (done) showHandle();
+                }
+            });
+            addSeek(root, "Ukuran ikon", 32, 64, iconDp(), new IntCb() {
+                @Override public void on(int v, boolean done) {
+                    sp.edit().putInt("icon", v).apply();
+                    if (done) reopenPanel();
+                }
+            });
+
+            Switch sw = new Switch(ui());
+            sw.setText("Panel di sisi kanan");
+            sw.setTextColor(0xFFFFFFFF);
+            sw.setChecked(right());
+            sw.setPadding(0, dp(10), 0, dp(6));
+            sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(CompoundButton b, boolean on) {
+                    sp.edit().putBoolean("right", on).apply();
+                    showHandle();
+                    reopenPanel();
+                    if (settings != null && settingsLp != null) {
+                        settingsLp.gravity = sideGravity(!on) | Gravity.CENTER_VERTICAL;
+                        try { wm.updateViewLayout(settings, settingsLp); } catch (Throwable ignored) { }
+                    }
+                }
+            });
+            root.addView(sw);
+
+            Button pick = new Button(ui());
+            pick.setText("Pilih aplikasi");
+            pick.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { openPicker(); }
+            });
+            root.addView(pick, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+            Button done = new Button(ui());
+            done.setText("Selesai");
+            done.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { closePanel(); }
+            });
+            root.addView(done, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+            WindowManager.LayoutParams lp = baseLp(dp(300), WRAP,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+            lp.gravity = sideGravity(!right()) | Gravity.CENTER_VERTICAL;
+            lp.x = dp(12);
+            wm.addView(root, lp);
+            settings = root;
+            settingsLp = lp;
+        } catch (Throwable t) {
+            Log.e(TAG, "openSettings", t);
+        }
+    }
+
+    private void closeSettings() {
+        removeQuiet(settings);
+        settings = null;
+        settingsLp = null;
+    }
+
+    // ---------- pemilih app ----------
+    private void openPicker() {
+        if (picker != null) return;
+        try {
+            final Set<String> sel = new LinkedHashSet<String>(currentKeys());
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> apps = pm.queryIntentActivities(q, 0);
+            Collections.sort(apps, new Comparator<ResolveInfo>() {
+                @Override public int compare(ResolveInfo a, ResolveInfo b) {
+                    return a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString());
+                }
+            });
+
+            LinearLayout root = new LinearLayout(ui());
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(14), dp(12), dp(14), dp(12));
+            root.setBackground(card());
+            root.addView(label("Pilih aplikasi (maks " + MAX_APPS + ")", 16, 0xFFFFFFFF));
+
+            ScrollView sv = new ScrollView(ui());
+            LinearLayout list = new LinearLayout(ui());
+            list.setOrientation(LinearLayout.VERTICAL);
+            sv.addView(list, new ViewGroup.LayoutParams(MATCH, WRAP));
+            root.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+
+            for (ResolveInfo ri : apps) {
+                if (ri.activityInfo == null) continue;
+                final String key = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name).flattenToString();
+                final CheckBox cb = new CheckBox(ui());
+                cb.setText(ri.loadLabel(pm));
+                cb.setTextColor(0xFFFFFFFF);
+                Drawable ic = ri.loadIcon(pm);
+                ic.setBounds(0, 0, dp(32), dp(32));
+                cb.setCompoundDrawables(ic, null, null, null);
+                cb.setCompoundDrawablePadding(dp(12));
+                cb.setChecked(sel.contains(key));
+                cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton b, boolean on) {
+                        if (on) {
+                            if (sel.size() >= MAX_APPS && !sel.contains(key)) {
+                                b.setChecked(false);
+                                Toast.makeText(app, "Maksimal " + MAX_APPS + " aplikasi", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            sel.add(key);
+                        } else {
+                            sel.remove(key);
+                        }
+                    }
+                });
+                list.addView(cb, new LinearLayout.LayoutParams(MATCH, WRAP));
+            }
+
+            Button save = new Button(ui());
+            save.setText("Simpan");
+            save.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    StringBuilder sb = new StringBuilder();
+                    for (String s : sel) {
+                        if (sb.length() > 0) sb.append(',');
+                        sb.append(s);
+                    }
+                    sp.edit().putString("apps", sb.toString()).apply();
+                    closePicker();
+                    reopenPanel();
+                }
+            });
+            root.addView(save, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+            int sh = app.getResources().getDisplayMetrics().heightPixels;
+            WindowManager.LayoutParams lp = baseLp(dp(320), (int) (sh * 0.7f),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+            lp.gravity = Gravity.CENTER;
+            wm.addView(root, lp);
+            picker = root;
+        } catch (Throwable t) {
+            Log.e(TAG, "openPicker", t);
+        }
+    }
+
+    private void closePicker() {
+        removeQuiet(picker);
+        picker = null;
+    }
+}
