@@ -6,6 +6,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/); versi
 ## [1.3.1] - 2026-12-20
 
 ### Diperbaiki
+- Toggle "Edge Panel" tidak muncul karena `Preference.setKey`, `setPersistent`, dan `getIcon` sudah dibuang R8 dari APK MiuiHome, sehingga refleksi gagal. Kunci dan status persisten kini diisi lewat field `mKey` dan `mPersistent`, dan ikon dicek lewat `mIconResId`.
 - Build gagal karena `RecentTaskInfo.taskId` tidak tersedia di semua versi SDK. ID task kini dibaca lewat refleksi (`taskId`, `persistentId`, lalu `id`).
 
 ## [1.3.0] - 2026-12-20

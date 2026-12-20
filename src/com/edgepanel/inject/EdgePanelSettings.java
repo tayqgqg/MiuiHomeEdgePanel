@@ -17,6 +17,22 @@ final class EdgePanelSettings {
 
     private EdgePanelSettings() {}
 
+    private static void setField(Class<?> c, Object o, String name, Object v) throws Exception {
+        java.lang.reflect.Field f = c.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(o, v);
+    }
+
+    private static int getInt(Class<?> c, Object o, String name) {
+        try {
+            java.lang.reflect.Field f = c.getDeclaredField(name);
+            f.setAccessible(true);
+            return f.getInt(o);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
     static void add(Object fragment) {
         try {
             final Class<?> prefCls = Class.forName("androidx.preference.Preference");
@@ -37,14 +53,15 @@ final class EdgePanelSettings {
 
             Class<?> cb = Class.forName("com.miui.home.settings.preference.CheckBoxPreference");
             Object p = cb.getConstructor(Context.class).newInstance(ctx);
-            cb.getMethod("setKey", String.class).invoke(p, KEY);
-            cb.getMethod("setPersistent", boolean.class).invoke(p, false);
+            // setKey/setPersistent/getIcon dibuang R8 dari APK ini, jadi isi field-nya langsung
+            setField(prefCls, p, "mKey", KEY);
+            setField(prefCls, p, "mPersistent", Boolean.FALSE);
             cb.getMethod("setTitle", CharSequence.class).invoke(p, "Edge Panel");
             cb.getMethod("setSummary", CharSequence.class)
                     .invoke(p, "Tahan gesture back untuk membuka panel recent apps");
             int lay = (Integer) prefCls.getMethod("getLayoutResource").invoke(sibling);
             if (lay != 0) cb.getMethod("setLayoutResource", int.class).invoke(p, lay);
-            if (prefCls.getMethod("getIcon").invoke(sibling) != null) {
+            if (getInt(prefCls, sibling, "mIconResId") != 0) {
                 int ic = ctx.getResources().getIdentifier("edge_ic", "drawable", ctx.getPackageName());
                 if (ic != 0) cb.getMethod("setIcon", int.class).invoke(p, ic);
             }
