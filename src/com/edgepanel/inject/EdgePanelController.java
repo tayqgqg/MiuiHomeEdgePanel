@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Vibrator;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
@@ -53,6 +54,8 @@ final class EdgePanelController {
 
     private static EdgePanelController inst;
 
+    static synchronized EdgePanelController peek() { return inst; }
+
     static synchronized EdgePanelController get(Context c) {
         if (inst == null) inst = new EdgePanelController(c);
         return inst;
@@ -66,7 +69,13 @@ final class EdgePanelController {
     private final float density;
 
     private boolean started;
-    private View handle;
+    private boolean curRight = true;
+    private int fingerOff = Integer.MIN_VALUE;
+    private float gAnchorX, gAnchorY;
+    private boolean gSideRight, gTriggered, gConsume;
+    private final Runnable holdRun = new Runnable() {
+        @Override public void run() { onHold(); }
+    };
     private ArcPanelView panel;
     private WindowManager.LayoutParams panelLp;
     private View settings;
@@ -87,12 +96,16 @@ final class EdgePanelController {
     private int gapDp() { return sp.getInt("gap", 8); }
     private int vPct() { return sp.getInt("v", 50); }
     private int iconDp() { return sp.getInt("icon", 44); }
-    private boolean right() { return sp.getBoolean("right", true); }
+    private boolean right() { return curRight; }
+    private int holdMs() { return sp.getInt("hold", 350); }
     private int sideGravity(boolean r) { return r ? Gravity.RIGHT : Gravity.LEFT; }
 
-    private int vOffsetPx() {
+    private int vOffsetPx(int panelH) {
         int sh = app.getResources().getDisplayMetrics().heightPixels;
-        return (int) ((vPct() - 50) / 100f * sh);
+        int y = (sp.getBoolean("follow", true) && fingerOff != Integer.MIN_VALUE)
+                ? fingerOff : (int) ((vPct() - 50) / 100f * sh);
+        int lim = Math.max(0, (sh - panelH) / 2);
+        return Math.max(-lim, Math.min(lim, y));
     }
 
     private void removeQuiet(View v) {
@@ -108,90 +121,80 @@ final class EdgePanelController {
     // ---------- start ----------
     void start() {
         if (started) return;
-        if (!Settings.canDrawOverlays(app)) {
-            Log.w(TAG, "izin overlay belum aktif, coba lagi 15 dtk");
-            h.postDelayed(new Runnable() { @Override public void run() { try { start(); } catch (Throwable t) { Log.e(TAG, "start", t); } } }, 15000);
-            return;
-        }
         started = true;
-        showHandle();
         app.registerComponentCallbacks(new ComponentCallbacks() {
             @Override public void onConfigurationChanged(Configuration c) {
-                h.post(new Runnable() { @Override public void run() { refreshAll(); } });
+                h.post(new Runnable() { @Override public void run() { closePanelNow(); } });
             }
             @Override public void onLowMemory() { }
         });
     }
 
-    private void refreshAll() {
+    // ---------- pemicu: tahan gesture back ----------
+    /** Dipanggil dari GesturesBackController.onPointerEvent untuk setiap sentuhan di tepi layar. */
+    void onBackEvent(MotionEvent e) {
         try {
-            closePanelNow();
-            showHandle();
-        } catch (Throwable t) { Log.e(TAG, "refresh", t); }
+            float rx = e.getRawX();
+            float ry = e.getRawY();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    h.removeCallbacks(holdRun);
+                    gTriggered = false;
+                    gConsume = false;
+                    gAnchorX = rx;
+                    gAnchorY = ry;
+                    gSideRight = rx > app.getResources().getDisplayMetrics().widthPixels / 2f;
+                    h.postDelayed(holdRun, holdMs());
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (gTriggered) {
+                        if (panel != null) panel.highlight(panel.hitScreen(rx, ry));
+                    } else if (Math.hypot(rx - gAnchorX, ry - gAnchorY) > dp(12)) {
+                        gAnchorX = rx;
+                        gAnchorY = ry;
+                        h.removeCallbacks(holdRun);
+                        h.postDelayed(holdRun, holdMs());
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    h.removeCallbacks(holdRun);
+                    if (gTriggered && panel != null) {
+                        int idx = e.getActionMasked() == MotionEvent.ACTION_UP ? panel.hitScreen(rx, ry) : -1;
+                        panel.highlight(-1);
+                        if (idx >= 0) panel.fire(idx);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "onBackEvent", t);
+        }
     }
 
-    // ---------- handle ----------
-    private void showHandle() {
-        removeQuiet(handle);
-        final boolean r = right();
-        final int w = dp(18);
-        final int hh = dp(150);
-        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(0x99FFFFFF);
-        View v = new View(app) {
-            @Override protected void onDraw(Canvas c) {
-                float bw = dp(4);
-                float top = getHeight() / 2f - dp(28);
-                RectF rf = r
-                        ? new RectF(getWidth() - bw - dp(1), top, getWidth() - dp(1), top + dp(56))
-                        : new RectF(dp(1), top, dp(1) + bw, top + dp(56));
-                c.drawRoundRect(rf, bw / 2f, bw / 2f, p);
+    /** True kalau tahan tadi sudah membuka panel, jadi aksi back harus dibatalkan. */
+    boolean consumeBack() { return gConsume; }
+
+    private void onHold() {
+        try {
+            if (gTriggered || panel != null) return;
+            if (!Settings.canDrawOverlays(app)) {
+                Log.w(TAG, "izin overlay belum aktif");
+                return;
             }
-        };
-        final float[] down = new float[2];
-        final boolean[] fired = new boolean[1];
-        v.setOnTouchListener(new View.OnTouchListener() {
-            @Override public boolean onTouch(View view, MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        down[0] = e.getRawX();
-                        down[1] = e.getRawY();
-                        fired[0] = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE: {
-                        float inward = r ? down[0] - e.getRawX() : e.getRawX() - down[0];
-                        if (!fired[0] && inward > dp(16)) {
-                            fired[0] = true;
-                            openPanel();
-                        }
-                        return true;
-                    }
-                    case MotionEvent.ACTION_UP:
-                        if (!fired[0] && Math.abs(e.getRawX() - down[0]) < dp(8)
-                                && Math.abs(e.getRawY() - down[1]) < dp(8)) {
-                            openPanel();
-                        }
-                        return true;
-                    default:
-                        return true;
-                }
-            }
-        });
-        WindowManager.LayoutParams lp = baseLp(w, hh,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
-        lp.gravity = sideGravity(r) | Gravity.CENTER_VERTICAL;
-        lp.y = vOffsetPx();
-        wm.addView(v, lp);
-        handle = v;
-        final View hv = v;
-        v.post(new Runnable() {
-            @Override public void run() {
-                try {
-                    hv.setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, w, hh)));
-                } catch (Throwable ignored) { }
-            }
-        });
+            gTriggered = true;
+            gConsume = true;
+            curRight = gSideRight;
+            fingerOff = (int) (gAnchorY - app.getResources().getDisplayMetrics().heightPixels / 2f);
+            try {
+                Vibrator vb = (Vibrator) app.getSystemService(Context.VIBRATOR_SERVICE);
+                if (vb != null) vb.vibrate(25);
+            } catch (Throwable ignored) { }
+            openPanel();
+        } catch (Throwable t) {
+            Log.e(TAG, "onHold", t);
+        }
     }
 
     // ---------- panel ----------
@@ -220,7 +223,7 @@ final class EdgePanelController {
                             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
             lp.gravity = sideGravity(r) | Gravity.CENTER_VERTICAL;
             lp.x = dp(gapDp());
-            lp.y = vOffsetPx();
+            lp.y = vOffsetPx(v.contentH());
             v.setAlpha(0f);
             v.setTranslationX((r ? 1 : -1) * dp(40));
             wm.addView(v, lp);
@@ -255,7 +258,7 @@ final class EdgePanelController {
     private void relayoutPanel() {
         if (panel == null || panelLp == null) return;
         panelLp.x = dp(gapDp());
-        panelLp.y = vOffsetPx();
+        panelLp.y = vOffsetPx(panel.contentH());
         try { wm.updateViewLayout(panel, panelLp); } catch (Throwable ignored) { }
     }
 
@@ -373,9 +376,8 @@ final class EdgePanelController {
             });
             addSeek(root, "Posisi vertikal", 0, 100, vPct(), new IntCb() {
                 @Override public void on(int v, boolean done) {
-                    sp.edit().putInt("v", v).apply();
+                    sp.edit().putInt("v", v).putBoolean("follow", false).apply();
                     relayoutPanel();
-                    if (done) showHandle();
                 }
             });
             addSeek(root, "Ukuran ikon", 32, 64, iconDp(), new IntCb() {
@@ -385,20 +387,21 @@ final class EdgePanelController {
                 }
             });
 
+            addSeek(root, "Waktu tahan (ms)", 200, 800, holdMs(), new IntCb() {
+                @Override public void on(int v, boolean done) {
+                    sp.edit().putInt("hold", v).apply();
+                }
+            });
+
             Switch sw = new Switch(ui());
-            sw.setText("Panel di sisi kanan");
+            sw.setText("Muncul di posisi jari");
             sw.setTextColor(0xFFFFFFFF);
-            sw.setChecked(right());
+            sw.setChecked(sp.getBoolean("follow", true));
             sw.setPadding(0, dp(10), 0, dp(6));
             sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
                 @Override public void onCheckedChanged(CompoundButton b, boolean on) {
-                    sp.edit().putBoolean("right", on).apply();
-                    showHandle();
-                    reopenPanel();
-                    if (settings != null && settingsLp != null) {
-                        settingsLp.gravity = sideGravity(!on) | Gravity.CENTER_VERTICAL;
-                        try { wm.updateViewLayout(settings, settingsLp); } catch (Throwable ignored) { }
-                    }
+                    sp.edit().putBoolean("follow", on).apply();
+                    relayoutPanel();
                 }
             });
             root.addView(sw);

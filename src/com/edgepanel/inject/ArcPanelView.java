@@ -137,6 +137,25 @@ final class ArcPanelView extends View {
         return -1;
     }
 
+    int hitScreen(float rx, float ry) {
+        int[] loc = new int[2];
+        getLocationOnScreen(loc);
+        return hit(rx - loc[0], ry - loc[1]);
+    }
+
+    void highlight(int i) {
+        if (pressed != i) {
+            pressed = i;
+            invalidate();
+        }
+    }
+
+    void fire(int i) {
+        if (i < 0) return;
+        if (i < items.size()) listener.onItem(items.get(i));
+        else listener.onSettings();
+    }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_OUTSIDE:

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.MotionEvent;
 
 /** Dipanggil dari Application.onCreate MiuiHome (hasil patch smali). */
 public final class EdgePanelHook {
@@ -31,6 +32,27 @@ public final class EdgePanelHook {
             }, 3000);
         } catch (Throwable t) {
             Log.e(TAG, "init gagal", t);
+        }
+    }
+
+    /** Dipanggil dari GesturesBackController.onPointerEvent (hasil patch smali). */
+    public static void onBackEvent(MotionEvent e) {
+        try {
+            if (!started || e == null) return;
+            EdgePanelController c = EdgePanelController.peek();
+            if (c != null) c.onBackEvent(e);
+        } catch (Throwable t) {
+            Log.e(TAG, "onBackEvent gagal", t);
+        }
+    }
+
+    /** True kalau aksi back harus dibatalkan karena panel baru dibuka dengan tahan. */
+    public static boolean consumeBack() {
+        try {
+            EdgePanelController c = EdgePanelController.peek();
+            return c != null && c.consumeBack();
+        } catch (Throwable t) {
+            return false;
         }
     }
 }

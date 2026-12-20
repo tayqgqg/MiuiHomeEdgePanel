@@ -30,3 +30,44 @@ for f in files:
     print("dipatch:", f); done = True
 if not done:
     sys.exit("ERROR: patch gagal")
+
+
+# ---------- patch gesture back: tahan = buka panel, batalkan back ----------
+def patch_method(path, header_re, snippet, tag):
+    s = open(path, encoding="utf-8").read()
+    if tag in s:
+        print("sudah dipatch:", path); return
+    m = re.search(header_re + r"\n(\s*\.locals \d+\n)", s)
+    if not m:
+        sys.exit("ERROR: method tidak ketemu di " + path)
+    s = s[:m.end()] + snippet + s[m.end():]
+    open(path, "w", encoding="utf-8").write(s)
+    print("dipatch:", path, header_re)
+
+def find(work, rel):
+    r = glob.glob(f"{work}/smali*/{rel}")
+    if not r:
+        sys.exit("ERROR: tidak ketemu " + rel)
+    return r[0]
+
+EV = ("    # EDGEPANEL_EVENT\n"
+      "    invoke-static {p1}, Lcom/edgepanel/inject/EdgePanelHook;->onBackEvent(Landroid/view/MotionEvent;)V\n")
+patch_method(find(work, "com/miui/home/recents/GesturesBackController.smali"),
+             r"\.method public onPointerEvent\(Landroid/view/MotionEvent;Lcom/miui/home/recents/GestureStubView;\)V", EV, "EDGEPANEL_EVENT")
+
+STOP = ("    # EDGEPANEL_STOP\n"
+        "    invoke-static {}, Lcom/edgepanel/inject/EdgePanelHook;->consumeBack()Z\n"
+        "    move-result v0\n"
+        "    if-eqz v0, :ep_keep\n"
+        "    const/4 p1, 0x0\n"
+        "    :ep_keep\n")
+stub3 = find(work, "com/miui/home/recents/GestureStubView$3.smali")
+patch_method(stub3, r"\.method public onSwipeStop\(ZFZ\)V", STOP, "EDGEPANEL_STOP")
+
+DIRECT = ("    # EDGEPANEL_DIRECT\n"
+          "    invoke-static {}, Lcom/edgepanel/inject/EdgePanelHook;->consumeBack()Z\n"
+          "    move-result v0\n"
+          "    if-eqz v0, :ep_go\n"
+          "    return-void\n"
+          "    :ep_go\n")
+patch_method(stub3, r"\.method public onSwipeStopDirect\(\)V", DIRECT, "EDGEPANEL_DIRECT")
